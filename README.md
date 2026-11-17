@@ -8,7 +8,7 @@ The project prioritizes mathematical correctness, explicit coordinate-frame conv
 
 > **Status:** Early development · API and architecture subject to change.
 >
-> **Two tracks.** The repository currently contains a **Python reference implementation** — a readable, explicitly validated statement of the intended mathematics. The production target is a **C++20 core** intended for real-time operation on drones; that port has not been started. Ada is under consideration as a longer-term target. The Python code is the reference and specification aid, not the deployment artifact.
+> **Two tracks.** The repository currently contains a **Python reference implementation** — a readable, explicitly validated statement of the intended mathematics. The production target is a **C++20 core** intended for real-time operation on drones. That core exists today as a **vertical conformance spike** covering SO(3), SE(3) and the quaternion algebra (see `cpp/README-spike.md`); the remaining four modules (camera, estimation, triangulation, epipolar geometry) are not ported yet. Ada is under consideration as a longer-term target. The Python code is the reference and specification aid, not the deployment artifact.
 
 ## Objectives
 
@@ -26,7 +26,7 @@ The project prioritizes mathematical correctness, explicit coordinate-frame conv
 src/astra_geometry/   Python reference implementation
 tests/                Contract- and property-oriented test suite
 docs/conventions.md   Mathematical conventions (normative for the API)
-cpp/                  C++20 core — planned, currently empty
+cpp/                  C++20 core — conformance spike over SO(3), SE(3) and quaternions
 benchmarks/           Timing, memory and validation-cost measurements (stdlib harness)
 examples/             Runnable examples — planned, currently empty
 ```
@@ -58,12 +58,15 @@ examples/             Runnable examples — planned, currently empty
 - **NumPy 2.0+** — the only runtime dependency.
 - **pytest 8.0+** — automated testing.
 
-**C++20 core (planned, not started).**
+**C++20 core (spike; four of seven modules pending).**
 
 - **C++20** — core implementation for the real-time target.
-- **Eigen** — linear algebra.
-- **CMake** — build system.
-- **GoogleTest or Catch2** — automated testing.
+- **Eigen 3.4.x** — linear algebra, pinned by commit.
+- **CMake** — build system, presets for gcc and clang in Debug and Release.
+- **Catch2** — automated testing, pinned by commit.
+- **nlohmann/json** — conformance harness only; never reachable from the core headers.
+
+The spike ports SO(3), SE(3) and the quaternion algebra and verifies them against the same reference fixtures the Python suite generates: 23 of the 44 vectors, 0 mismatches, largest Python-vs-C++ difference `4.4e-16`. Its measured limits are recorded in `cpp/README-spike.md`; the remaining modules (`camera`, `estimation`, `triangulation`, `essential`) are ported one stage at a time.
 
 The core library is intended to remain independent of visualization and experimentation tools. The Python package requires only NumPy at runtime; matplotlib is not currently a dependency.
 
@@ -295,10 +298,10 @@ Estimation uses the **normalized 8-point** algorithm (Hartley normalization, the
 - [x] Implement rigid transformation estimation using SVD. *Kabsch for 3D-3D correspondences. No scale estimation and no outlier handling (no RANSAC); degenerate (collinear) configurations are rejected.*
 - [x] Implement triangulation from two views. *Linear DLT; degeneracy (point at infinity, no parallax) is rejected.*
 - [x] Implement epipolar geometry. *Essential matrix for the calibrated case: normalized 8-point estimation, decomposition into the four pose candidates, and selection by cheirality. The fundamental matrix and the 5-point minimal solver are out of scope.*
-- [ ] Extend numerical validation and reference comparisons. *Validation predicates and explicit tolerance handling are in place.*
+- [ ] Extend numerical validation and reference comparisons. *Validation predicates and explicit tolerance handling are in place, and the conformance fixtures are checked against independent references. The shared validation helpers are still duplicated per module: consolidating them into `_validation.py` is pending.*
 - [ ] Develop a reproducible 3D visualization example.
-- [ ] Benchmark selected operations and investigate real-time constraints.
-- [ ] Port the core to C++20 and verify the reference implementation against it.
+- [x] Benchmark selected operations and investigate real-time constraints. *Stdlib harness with per-measurement normalization: 28 cases and 7 validation-cost ratios. Timing and memory are measured, and the concurrency and real-time strategy is written down. No WCET or determinism claim is made.*
+- [ ] Port the core to C++20 and verify the reference implementation against it. *In progress: the conformance spike covers SO(3), SE(3) and quaternions (23 of 44 vectors); camera, estimation, triangulation and epipolar geometry remain.*
 - [ ] Evaluate optional language bindings and alternative implementations.
 
 ## Intended applications
@@ -313,7 +316,7 @@ Estimation uses the **normalized 8-point** algorithm (Hartley normalization, the
 
 Astra Geometry is an experimental engineering project. Its API, numerical behavior, performance, and suitability for safety-critical or hard real-time systems remain subject to implementation and verification.
 
-The Python implementation is a reference and specification aid. It is not intended for deployment on the real-time target, and no timing, memory, or determinism claims should be inferred from it. The C++ core does not yet exist; roadmap entries are intentions, not commitments.
+The Python implementation is a reference and specification aid. It is not intended for deployment on the real-time target, and no timing, memory, or determinism claims should be inferred from it. The C++ core exists as a conformance spike over three of the seven modules and is not a released library; roadmap entries are intentions, not commitments.
 
 The project aims to make correctness and limitations measurable rather than assume them.
 
