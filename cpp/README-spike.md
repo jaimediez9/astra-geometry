@@ -17,8 +17,10 @@ three questions with evidence:
 - **Not** performance work. There is no optimisation, no benchmarking of speed
   and no vectorisation effort. The only performance-adjacent claim is about
   memory, for the reason in §4.
-- **Not** the full library. Only SO(3), SE(3) and the quaternion algebra are
-  here: `camera`, `estimation`, `triangulation` and `essential` are out of scope.
+- **Not** the full library. SO(3), SE(3), the quaternion algebra and the camera
+  chapter are here: `estimation`, `triangulation` and `essential` are out of
+  scope. The camera stage also settled the batch API shape (see §4), which is the
+  decision the remaining modules depend on.
 - **Not** the frozen API of the Python package. The build never touches
   `src/astra_geometry`, the fixtures, `benchmarks/` or the README of the Python
   tree.
@@ -63,15 +65,25 @@ documents: both files are run, and the 23 shared names must produce identical
 outcomes (`--compare-outcomes-with`). Coverage is reported with its gaps:
 
 ```
-vectors      : 44 total, 23 covered by this spike, 21 not covered
+vectors      : 44 total, 31 covered by this spike, 13 not covered
+result       : 31 passed, 0 failed
 ```
 
-The 21 uncovered vectors are listed with their reason (`module 'camera' is
+The 13 uncovered vectors are listed with their reason (`module 'estimation' is
 outside this spike`, `error contract: this spike covers value contracts only`),
 so "everything passes" can never mean "I only ran what I wrote". Note the honest
-limitation: the SO(3)/SE(3)/quaternion subset contains **no** `expected_error`
-vector, so the error branch of the harness is exercised in the parser but not
-dispatched at operation level.
+limitation: neither the SO(3)/SE(3)/quaternion subset nor the camera chapter
+contains a single `expected_error` vector, so the error branch of the harness is
+exercised in the parser but still not dispatched at operation level. That branch
+belongs to the `estimation` stage, which is the first module with an error
+contract in the fixtures.
+
+The camera vectors are the widest in the file — `camera.project` is compared at
+`atol = 1e-12` while the worst `|C++ - Python|` measured there is `1.14e-13`,
+i.e. **~8.8x of margin rather than the three orders** the SO(3)/SE(3) subset
+enjoys. The value is ~600 px, so relatively it is ~2e-16; absolutely it is the
+tightest vector in the fixture, and a port that exceeds it is a fixture
+discussion, never a reason to widen `atol`.
 
 ## 3. Toolchain: what is pinned and what was learned
 
@@ -167,7 +179,7 @@ entry points. Where it cannot be used, the harness reports `malloc_layer = -1`
 
 ### What was measured (Release, gcc, `-O2`, BLAS not involved)
 
-Eighteen operations return fixed-size values and allocate **nothing**, in all
+Twenty operations return fixed-size values and allocate **nothing**, in all
 three layers:
 
 ```
@@ -176,25 +188,72 @@ inverse_rotation    is_unit_quaternion normalize_quaternion conjugate_quaternion
 quaternion_multiply rotation_matrix_to_quaternion quaternion_to_rotation_matrix
 is_transformation_matrix transformation_matrix identity_transform
 rotation_part translation_part compose_transforms inverse_transform
+is_intrinsic_matrix intrinsic_matrix
 ```
 
-The two batch operations have a contract to **return a new (N, 3) array**, so the
-honest claim is not "zero" but "constant in N":
+The batch operations have a contract to **return a new array**, so the honest
+claim is not "zero" but "constant in N". Measured with the malloc layer
+preloaded (`malloc=1` at N=3 and N=2000):
 
 ```
-rotate_points      n=3     eigen=1  malloc=1  cxx_new=0
-rotate_points      n=2000  eigen=1  malloc=1  cxx_new=0
-transform_points   n=3     eigen=1  malloc=1  cxx_new=0
-transform_points   n=2000  eigen=1  malloc=1  cxx_new=0
+rotate_points            n=3     eigen=1  malloc=1  cxx_new=0
+rotate_points            n=2000  eigen=1  malloc=1  cxx_new=0
+transform_points         n=3     eigen=1  malloc=1  cxx_new=0
+transform_points         n=2000  eigen=1  malloc=1  cxx_new=0
+project_points           n=3     eigen=1  malloc=1  cxx_new=0
+project_points           n=2000  eigen=1  malloc=1  cxx_new=0
+world_to_camera          n=3     eigen=1  malloc=1  cxx_new=0
+world_to_camera          n=2000  eigen=1  malloc=1  cxx_new=0
+project                  n=3     eigen=2  malloc=2  cxx_new=0
+project                  n=2000  eigen=2  malloc=2  cxx_new=0
+backproject_pixels       n=3     eigen=1  malloc=1  cxx_new=0
+backproject_pixels       n=2000  eigen=1  malloc=1  cxx_new=0
+reprojection_residual    n=3     eigen=3  malloc=3  cxx_new=0
+reprojection_residual    n=2000  eigen=3  malloc=3  cxx_new=0
 ```
 
-One result buffer, no per-point scratch.
+One result buffer, no per-point scratch. `project` is **two** because it composes
+`world_to_camera` with `project_points` exactly as the reference does, and
+`reprojection_residual` is **three** because it projects internally before taking
+the norm. Both are copied, not optimised: the redundancy of the validated path is
+a property of the reference, and removing it is the validated-vs-trusted decision,
+not a detail of the port.
+
+### The caller-buffer overloads, and why the batch policy was settled here
+
+Every batch operation has a second overload that writes into the caller's buffer
+through `Eigen::Ref`, so the hot path can be allocation-free without inventing a
+different API. Measured at N = 4000:
+
+```
+project_points        (buffer)  eigen=0  malloc=0  cxx_new=0
+backproject_pixels    (buffer)  eigen=0  malloc=0  cxx_new=0
+project               (buffer)  eigen=1  malloc=1  cxx_new=0
+reprojection_residual (buffer)  eigen=2  malloc=2  cxx_new=0
+```
+
+The two zeros are the strong claim and they are pinned by
+`no_allocation_anywhere`, whose layers are proven live by the positive controls in
+the same translation unit. The other two are **stated as one and two, not as
+zero**: `project` still builds the camera-frame buffer and the residual overload
+still builds the projection. Reporting them as zero would be the kind of
+plausible-looking number this harness exists to prevent.
+
+Two details of that overload set are worth copying in the remaining stages:
+
+- The buffer's **width is compile-time** (`Pixels` has two columns), so the only
+  runtime shape check is the row count. A `(N, 3)` buffer does not even bind to
+  `Ref<Pixels>`; it fails to compile, which is the better failure.
+- The finiteness helper is **templated on the expression**
+  (`const Eigen::MatrixBase<Derived>&`). Taking `const Eigen::MatrixXd&` would
+  materialise a temporary on every call and quietly turn the zero-allocation
+  claim into a lie.
 
 **Scope of this claim:** only the operations and the code paths actually executed
 between `arm()` and `disarm()`. Error paths are excluded on purpose (throwing
 allocates) and so is everything the harness does. The numbers characterise these
-eighteen fixed-size operations on this host; they are not a statement about the
-whole library.
+twenty fixed-size operations and the batch set above on this host; they are not a
+statement about the whole library.
 
 ## 5. Build and test
 
@@ -247,12 +306,25 @@ copied into the C++ tree, so the two implementations cannot drift apart silently
   reference's: `compose_rotations(R1, R2) == R2 @ R1` and
   `quaternion_multiply(q1, q2) == q2*q1`. Both are pinned by tests that also
   assert the *other* order disagrees, so the assertion cannot pass vacuously.
+- **A compile-time shape is not a runtime check, and testing the wrong one costs a
+  round.** `Pixels` has two columns *by type*, so the only shape a caller can get
+  wrong in the buffer overload is the row count. The first version of that test
+  passed an `(N, 3)` buffer and expected a throw: in Release the fixed-width
+  constructor ignored the column argument and no exception was raised. Test the
+  failure that can exist; the other one is a compile error.
+- **The zero-allocation claim lives or dies in the SIGNATURE of the validation
+  helpers.** A helper taking `const Eigen::MatrixXd&` materialises a temporary on
+  every call, which turns "zero allocations" into a lie that the report would have
+  printed as a plausible `1`. Take `const Eigen::MatrixBase<Derived>&`, and let the
+  caller-buffer measurement be the thing that fails if someone changes it.
 
 ## 7. Recommendations for the full port
 
-1. **Keep the header-only, fixed-size discipline.** It is what makes the
-   eighteen operations allocation-free; a dynamic container in a hot signature
-   silently reintroduces the heap.
+1. **Keep the header-only, fixed-size discipline.** It is what makes the twenty
+   fixed-size operations allocation-free, and it is why the batch ones are
+   *constant* in N; a dynamic container in a hot signature silently reintroduces
+   the heap. Where a batch operation must return a new array, add the caller-buffer
+   overload as `camera.hpp` does rather than changing the mirror signature.
 2. **Keep the conformance runner as the acceptance gate**, and grow it module by
    module. The fixtures are already the single definition of correctness; the
    `--expect-fixture-sha` argument makes a stale input detectable.
