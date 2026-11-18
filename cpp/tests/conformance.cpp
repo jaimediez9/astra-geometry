@@ -146,6 +146,17 @@ void add_predicate_margins(const std::string& function, const json& inputs, Repo
   } else if (function == "is_unit_quaternion") {
     const astra::Vector4 q = astra::harness::vector4_from(inputs, "q");
     push("||q| - 1|", std::abs(q.norm() - 1.0), default_atol);
+  } else if (function == "is_intrinsic_matrix") {
+    // Every threshold here is EXACT structure (§6.1): the last row, the element
+    // below the diagonal, and two signs. No tolerance is involved, which is why
+    // `quantity_is_exact` is true for all four.
+    const astra::Matrix3 K = astra::harness::matrix3_from(inputs, "K");
+    push("|K[1,0]| (exact)", std::abs(K(1, 0)), 0.0);
+    const astra::Vector3 target(0.0, 0.0, 1.0);
+    push("max|K[2,:] - [0,0,1]| (exact)", (K.row(2).transpose() - target).cwiseAbs().maxCoeff(),
+         0.0);
+    push("fx above zero", K(0, 0), 0.0);
+    push("fy above zero", K(1, 1), 0.0);
   }
 }
 
@@ -170,7 +181,7 @@ void add_predicate_margins(const std::string& function, const json& inputs, Repo
 
     if (!astra::harness::is_module_in_scope(module)) {
       outcome.status = "not_covered";
-      outcome.reason = "module '" + module + "' is outside this spike (SO(3)/SE(3)/quaternions)";
+      outcome.reason = "module '" + module + "' is outside this spike (SO(3)/SE(3)/quaternions/camera)";
       ++report.not_covered;
       report.outcomes.push_back(outcome);
       continue;
@@ -187,7 +198,7 @@ void add_predicate_margins(const std::string& function, const json& inputs, Repo
     const json& inputs = vector.at("inputs");
 
     if (function == "is_rotation_matrix" || function == "is_unit_quaternion" ||
-        function == "is_transformation_matrix") {
+        function == "is_transformation_matrix" || function == "is_intrinsic_matrix") {
       add_predicate_margins(function, inputs, report);
     }
 

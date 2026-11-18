@@ -15,6 +15,7 @@
 #include <string>
 #include <vector>
 
+#include "astra/camera.hpp"
 #include "astra/quaternion.hpp"
 #include "astra/se3.hpp"
 #include "astra/so3.hpp"
@@ -207,8 +208,10 @@ const char* malloc_layer_platform() noexcept {
 
 namespace {
 
+using astra::Depths;
 using astra::Matrix3;
 using astra::Matrix4;
+using astra::Pixels;
 using astra::Points;
 using astra::Vector3;
 using astra::Vector4;
@@ -227,6 +230,24 @@ const Vector4 kQuaternionB(0.5, 0.5, 0.5, 0.5);
     points.row(i) << x, -x, 1.0 + x;
   }
   return points;
+}
+
+/// Image coordinates in front of a 640x480 sensor with the fixture's intrinsics:
+/// the depths used with them are positive by construction, so a measurement never
+/// fails on a contract violation instead of on an allocation.
+const Matrix3 kIntrinsic = astra::camera::intrinsic_matrix(800.0, 780.0, 640.0, 360.0, 3.5);
+
+[[nodiscard]] Pixels make_pixels(Eigen::Index count) {
+  Pixels pixels(count, 2);
+  for (Eigen::Index i = 0; i < count; ++i) {
+    const double u = static_cast<double>(i) * 0.01;
+    pixels.row(i) << 320.0 + u, 240.0 - u;
+  }
+  return pixels;
+}
+
+[[nodiscard]] Depths make_depths(Eigen::Index count) {
+  return Depths::Constant(count, 5.0);
 }
 
 struct Measurement {
@@ -335,7 +356,7 @@ TEST_CASE("the Eigen layer is armed rather than vacuous", "[guard][control]") {
 // --- the operations ----------------------------------------------------------
 
 TEST_CASE("the fixed-size operations make no dynamic allocation", "[guard][memory]") {
-  // The eighteen operations that return fixed-size values. rotate_points and
+  // The twenty operations that return fixed-size values. rotate_points and
   // transform_points are measured separately, because their contract is to
   // return a new (N, 3) array.
   struct Case {
@@ -415,6 +436,16 @@ TEST_CASE("the fixed-size operations make no dynamic allocation", "[guard][memor
                      const Matrix4 T = astra::se3::inverse_transform(kTransform);
                      g_result_sink = consume(T);
                    })});
+  // camera: the two fixed-size operations. The K contract and the construction
+  // are structure and signs, so nothing here may allocate.
+  cases.push_back({"is_intrinsic_matrix", measure([] {
+                     g_result_sink = astra::camera::is_intrinsic_matrix(kIntrinsic) ? 1.0 : 0.0;
+                   })});
+  cases.push_back({"intrinsic_matrix", measure([] {
+                     const Matrix3 K =
+                         astra::camera::intrinsic_matrix(800.0, 780.0, 640.0, 360.0, 3.5);
+                     g_result_sink = consume(K);
+                   })});
 
   int failures = 0;
   for (const auto& entry : cases) {
@@ -469,4 +500,115 @@ TEST_CASE("the point-batch operations allocate a constant number of times", "[gu
     REQUIRE(small_rotate.malloc_layer == large_rotate.malloc_layer);
     REQUIRE(small_transform.malloc_layer == large_transform.malloc_layer);
   }
+}
+
+TEST_CASE("the camera batch operations allocate a constant number of times", "[guard][memory]") {
+  // Same claim as above, and the same reason for it: the contract of the mirror
+  // signatures is to RETURN a new array, so the honest statement is "constant in
+  // N", never "zero". The exact count is reported: project composes two
+  // operations and therefore uses two buffers, and reprojection_residual projects
+  // internally before taking the norm.
+  constexpr Eigen::Index kSmall = 3;
+  constexpr Eigen::Index kLarge = 2000;
+
+  const Points small_points = make_points(kSmall);
+  const Points large_points = make_points(kLarge);
+  const Pixels small_pixels = make_pixels(kSmall);
+  const Pixels large_pixels = make_pixels(kLarge);
+  const Depths small_depths = make_depths(kSmall);
+  const Depths large_depths = make_depths(kLarge);
+
+  struct Case {
+    const char* label;
+    Measurement small;
+    Measurement large;
+    long budget;  ///< upper bound for the mirror signature
+  };
+  std::vector<Case> cases;
+
+  cases.push_back({"project_points",
+                   measure([&] { g_result_sink = consume(astra::camera::project_points(small_points, kIntrinsic)); }),
+                   measure([&] { g_result_sink = consume(astra::camera::project_points(large_points, kIntrinsic)); }),
+                   1});
+  cases.push_back({"world_to_camera",
+                   measure([&] { g_result_sink = consume(astra::camera::world_to_camera(small_points, kTransform)); }),
+                   measure([&] { g_result_sink = consume(astra::camera::world_to_camera(large_points, kTransform)); }),
+                   1});
+  cases.push_back({"project",
+                   measure([&] { g_result_sink = consume(astra::camera::project(small_points, kIntrinsic, kTransform)); }),
+                   measure([&] { g_result_sink = consume(astra::camera::project(large_points, kIntrinsic, kTransform)); }),
+                   2});
+  cases.push_back({"backproject_pixels",
+                   measure([&] { g_result_sink = consume(astra::camera::backproject_pixels(small_pixels, kIntrinsic, small_depths)); }),
+                   measure([&] { g_result_sink = consume(astra::camera::backproject_pixels(large_pixels, kIntrinsic, large_depths)); }),
+                   1});
+  cases.push_back({"reprojection_residual",
+                   measure([&] { g_result_sink = consume(astra::camera::reprojection_residual(small_points, small_pixels, kIntrinsic, kTransform)); }),
+                   measure([&] { g_result_sink = consume(astra::camera::reprojection_residual(large_points, large_pixels, kIntrinsic, kTransform)); }),
+                   3});
+
+  for (const auto& entry : cases) {
+    report(entry.label, kSmall, entry.small);
+    report(entry.label, kLarge, entry.large);
+
+    // The claim is the CONSTRAINT, not a remembered constant: the count does not
+    // grow with N.
+    REQUIRE(entry.small.eigen == entry.large.eigen);
+    REQUIRE(entry.small.eigen <= entry.budget);
+    REQUIRE(entry.small.cxx_new == 0);
+    if (astra::guard::malloc_layer_available()) {
+      REQUIRE(entry.small.malloc_layer == entry.large.malloc_layer);
+    }
+  }
+}
+
+TEST_CASE("the caller-buffer overloads make no dynamic allocation", "[guard][memory]") {
+  // This is the strong claim of the batch policy, and it rests on the guards of
+  // this file being armed -- which the positive controls above establish. The
+  // exception is stated in the same place it is measured: project and
+  // reprojection_residual still build a camera-frame (or projected) buffer, so
+  // they are one allocation, not zero.
+  constexpr Eigen::Index kN = 4000;
+
+  const Points points = make_points(kN);
+  const Pixels pixels = make_pixels(kN);
+  const Depths depths = make_depths(kN);
+
+  Pixels pixels_out(kN, 2);
+  Points points_out(kN, 3);
+  Depths residual_out(kN);
+
+  const Measurement project_points_buffer = measure([&] {
+    astra::camera::project_points(points, kIntrinsic, pixels_out);
+    g_result_sink = pixels_out(0, 0);
+  });
+  const Measurement backproject_buffer = measure([&] {
+    astra::camera::backproject_pixels(pixels, kIntrinsic, depths, points_out);
+    g_result_sink = points_out(0, 2);
+  });
+  const Measurement project_buffer = measure([&] {
+    astra::camera::project(points, kIntrinsic, kTransform, pixels_out);
+    g_result_sink = pixels_out(0, 1);
+  });
+  const Measurement residual_buffer = measure([&] {
+    astra::camera::reprojection_residual(points, pixels, kIntrinsic, kTransform, residual_out);
+    g_result_sink = residual_out(0);
+  });
+
+  report("project_points (buffer)", kN, project_points_buffer);
+  report("backproject_pixels (buffer)", kN, backproject_buffer);
+  report("project (buffer)", kN, project_buffer);
+  report("reprojection_residual (buffer)", kN, residual_buffer);
+
+  REQUIRE(no_allocation_anywhere(project_points_buffer));
+  REQUIRE(no_allocation_anywhere(backproject_buffer));
+
+  // Not zero, and said so: project builds the camera-frame (N, 3) buffer and the
+  // projected (N, 2) one; the residual overload builds the projection and writes
+  // the residuals into the caller's buffer. Both numbers are MEASURED, and the
+  // measurement is what the comment quotes.
+  REQUIRE(project_buffer.eigen == 1);
+  REQUIRE(residual_buffer.eigen == 2);
+  REQUIRE(project_buffer.cxx_new == 0);
+  REQUIRE(residual_buffer.cxx_new == 0);
 }

@@ -24,4 +24,16 @@ using Vector4 = Eigen::Vector4d;
 /// Points stored one per row, (N, 3).
 using Points = Eigen::Matrix<double, Eigen::Dynamic, 3, Eigen::RowMajor>;
 
+/// Image coordinates stored one per row, (N, 2): u to the right, v downwards,
+/// origin at the top-left corner (docs/conventions.md §6.1). The parallel to
+/// `Points` is deliberate, so the batch API reads the same everywhere.
+using Pixels = Eigen::Matrix<double, Eigen::Dynamic, 2, Eigen::RowMajor>;
+
+/// One scalar per correspondence, (N,): per-point depths and residuals.
+///
+/// A flat JSON array in the fixtures is read as a column ((N, 1)), which is the
+/// shape an Eigen vector has; the fixture comparison is shape-strict, so that
+/// mapping is stated here rather than applied silently somewhere else.
+using Depths = Eigen::VectorXd;
+
 }  // namespace astra

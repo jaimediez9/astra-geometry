@@ -138,6 +138,36 @@ using Value = std::variant<bool, Eigen::MatrixXd>;
   return m;
 }
 
+/// Image coordinates arrive as (N, 2). Same discipline as points_from: the width
+/// the operation needs is checked here rather than reshaped silently.
+[[nodiscard]] inline astra::Pixels pixels_from(const json& inputs, const char* key) {
+  const json& node = inputs.at(key);
+  if (!node.is_array()) {
+    throw fixture_error(std::string("input '") + key + "': expected an array of pixels");
+  }
+  const Eigen::MatrixXd m = as_matrix(node, std::string("input '") + key + "'");
+  if (m.cols() != 2) {
+    throw fixture_error(std::string("input '") + key + "': expected pixels of shape (N, 2)");
+  }
+  return m;
+}
+
+/// One value per correspondence, e.g. depths or observed residuals: a FLAT JSON
+/// array, (N,). `as_matrix` would read it as a column, which is the same object
+/// in Eigen; this reader states that explicitly and rejects a nested array, so a
+/// fixture that meant (N, 2) cannot slip through as depths.
+[[nodiscard]] inline astra::Depths depths_from(const json& inputs, const char* key) {
+  const json& node = inputs.at(key);
+  if (!node.is_array() || node.empty() || !node.front().is_number()) {
+    throw fixture_error(std::string("input '") + key + "': expected a flat array of numbers");
+  }
+  astra::Depths out(static_cast<Eigen::Index>(node.size()));
+  for (size_t i = 0; i < node.size(); ++i) {
+    out[static_cast<Eigen::Index>(i)] = node[i].get<double>();
+  }
+  return out;
+}
+
 /// The verdict of comparing a produced value against a fixture vector.
 struct Comparison {
   bool passed{false};

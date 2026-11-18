@@ -2,8 +2,8 @@
 //
 // The table is 1:1 with the Python names on purpose: the port copies the API, so
 // the dispatch is auditable line against line and no translation layer can hide
-// a mismatch. Twenty functions are reachable here, the ones exercised by the
-// twenty-three vectors of the SO(3)/SE(3)/quaternion subset.
+// a mismatch. Twenty-seven functions are reachable here: the twenty exercised by
+// the SO(3)/SE(3)/quaternion subset and the seven of `camera`.
 
 #pragma once
 
@@ -13,6 +13,7 @@
 #include <string_view>
 #include <variant>
 
+#include "astra/camera.hpp"
 #include "astra/quaternion.hpp"
 #include "astra/se3.hpp"
 #include "astra/so3.hpp"
@@ -23,7 +24,8 @@ namespace astra::harness {
 /// Modules of the fixture file that this spike does not cover. They must be
 /// reported, never silently skipped.
 [[nodiscard]] inline bool is_module_in_scope(const std::string& module) {
-  return module == "rotation" || module == "transforms" || module == "quaternions";
+  return module == "rotation" || module == "transforms" || module == "quaternions" ||
+         module == "camera";
 }
 
 // Every value crosses into the comparison as an Eigen::MatrixXd: a vector keeps
@@ -35,6 +37,12 @@ namespace astra::harness {
 [[nodiscard]] inline Eigen::MatrixXd to_matrix(const Vector3& v) { return v; }
 [[nodiscard]] inline Eigen::MatrixXd to_matrix(const Vector4& v) { return v; }
 [[nodiscard]] inline Eigen::MatrixXd to_matrix(const Points& p) { return p; }
+/// (N, 2) image coordinates keep their width, so a (N, 3) or (N, 1) mismatch is
+/// a shape failure instead of a silent pass.
+[[nodiscard]] inline Eigen::MatrixXd to_matrix(const Pixels& p) { return p; }
+/// (N,) quantities cross as a column, which is the shape a flat fixture array
+/// has when read by as_matrix. Documented in types.hpp and pinned by a test.
+[[nodiscard]] inline Eigen::MatrixXd to_matrix(const Depths& d) { return d; }
 
 /// Call the operation named by the fixture. Throws fixture_error for an unknown
 /// name -- a silent skip would be exactly the kind of gap this harness exists to
@@ -108,6 +116,42 @@ namespace astra::harness {
   if (function == "transform_points") {
     return to_matrix(
         se3::transform_points(points_from(inputs, "points"), matrix4_from(inputs, "T")));
+  }
+
+  // camera
+  if (function == "is_intrinsic_matrix") {
+    return camera::is_intrinsic_matrix(matrix3_from(inputs, "K"));
+  }
+  if (function == "intrinsic_matrix") {
+    // `skew` is optional in the signature and present in every fixture; read it
+    // defensively so a future vector may omit it and get the default.
+    const double skew = inputs.contains("skew") ? as_scalar(inputs, "skew") : 0.0;
+    return to_matrix(camera::intrinsic_matrix(as_scalar(inputs, "fx"), as_scalar(inputs, "fy"),
+                                              as_scalar(inputs, "cx"), as_scalar(inputs, "cy"),
+                                              skew));
+  }
+  if (function == "world_to_camera") {
+    return to_matrix(camera::world_to_camera(points_from(inputs, "points_world"),
+                                             matrix4_from(inputs, "T_cam_from_world")));
+  }
+  if (function == "project_points") {
+    return to_matrix(
+        camera::project_points(points_from(inputs, "points_cam"), matrix3_from(inputs, "K")));
+  }
+  if (function == "project") {
+    return to_matrix(camera::project(points_from(inputs, "points_world"),
+                                     matrix3_from(inputs, "K"),
+                                     matrix4_from(inputs, "T_cam_from_world")));
+  }
+  if (function == "backproject_pixels") {
+    return to_matrix(camera::backproject_pixels(pixels_from(inputs, "pixels"),
+                                                matrix3_from(inputs, "K"),
+                                                depths_from(inputs, "depths")));
+  }
+  if (function == "reprojection_residual") {
+    return to_matrix(camera::reprojection_residual(
+        points_from(inputs, "points_world"), pixels_from(inputs, "pixels_observed"),
+        matrix3_from(inputs, "K"), matrix4_from(inputs, "T_cam_from_world")));
   }
 
   throw fixture_error("function '" + function + "' is not dispatched by this spike");
