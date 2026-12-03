@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "astra/camera.hpp"
+#include "astra/estimation.hpp"
 #include "astra/quaternion.hpp"
 #include "astra/se3.hpp"
 #include "astra/so3.hpp"
@@ -248,6 +249,18 @@ const Matrix3 kIntrinsic = astra::camera::intrinsic_matrix(800.0, 780.0, 640.0, 
 
 [[nodiscard]] Depths make_depths(Eigen::Index count) {
   return Depths::Constant(count, 5.0);
+}
+
+/// A cloud that spans two dimensions: make_points above traces a straight line
+/// (x, -x, 1+x), which estimation CORRECTLY rejects as degenerate. Same shape,
+/// different construction, so a measurement never fails on a contract violation.
+[[nodiscard]] Points make_cloud(Eigen::Index count) {
+  Points points(count, 3);
+  for (Eigen::Index i = 0; i < count; ++i) {
+    const double a = static_cast<double>(i);
+    points.row(i) << 0.31 * a - 0.0007 * a * a, std::sin(0.7 * a), 0.5 + 0.11 * a;
+  }
+  return points;
 }
 
 struct Measurement {
@@ -611,4 +624,41 @@ TEST_CASE("the caller-buffer overloads make no dynamic allocation", "[guard][mem
   REQUIRE(residual_buffer.eigen == 2);
   REQUIRE(project_buffer.cxx_new == 0);
   REQUIRE(residual_buffer.cxx_new == 0);
+}
+
+TEST_CASE("estimate_rigid_transform allocates a constant number of times", "[guard][memory]") {
+  // It RETURNS a fixed-size Matrix4, but the algorithm centres both clouds and
+  // factorises them, so the honest claim is "constant in N", not zero. The
+  // number is reported and then pinned at what was measured.
+  constexpr Eigen::Index kSmall = 4;
+  constexpr Eigen::Index kLarge = 2000;
+
+  const Points small_source = make_cloud(kSmall);
+  const Points large_source = make_cloud(kLarge);
+  const Points small_target = make_cloud(kSmall).rowwise() + Vector3(0.1, 0.2, 0.3).transpose();
+  const Points large_target = make_cloud(kLarge).rowwise() + Vector3(0.1, 0.2, 0.3).transpose();
+
+  const Measurement small = measure([&] {
+    const Matrix4 T = astra::estimation::estimate_rigid_transform(small_source, small_target);
+    g_result_sink = consume(T);
+  });
+  const Measurement large = measure([&] {
+    const Matrix4 T = astra::estimation::estimate_rigid_transform(large_source, large_target);
+    g_result_sink = consume(T);
+  });
+
+  report("estimate_rigid_transform", kSmall, small);
+  report("estimate_rigid_transform", kLarge, large);
+
+  REQUIRE(small.eigen == large.eigen);
+  // MEASURED, not assumed: 16 at N = 4 and 16 at N = 2000. The count is not one
+  // per buffer -- Eigen's dynamic JacobiSVD owns an internal workspace it does
+  // not expose -- so it is pinned at the measurement with headroom rather than
+  // decomposed into a story about which allocation is which. The load-bearing
+  // claim is the equality above.
+  REQUIRE(small.eigen <= 16);
+  REQUIRE(small.cxx_new == 0);
+  if (astra::guard::malloc_layer_available()) {
+    REQUIRE(small.malloc_layer == large.malloc_layer);
+  }
 }

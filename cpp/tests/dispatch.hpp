@@ -14,6 +14,7 @@
 #include <variant>
 
 #include "astra/camera.hpp"
+#include "astra/estimation.hpp"
 #include "astra/quaternion.hpp"
 #include "astra/se3.hpp"
 #include "astra/so3.hpp"
@@ -25,7 +26,7 @@ namespace astra::harness {
 /// reported, never silently skipped.
 [[nodiscard]] inline bool is_module_in_scope(const std::string& module) {
   return module == "rotation" || module == "transforms" || module == "quaternions" ||
-         module == "camera";
+         module == "camera" || module == "estimation";
 }
 
 // Every value crosses into the comparison as an Eigen::MatrixXd: a vector keeps
@@ -152,6 +153,14 @@ namespace astra::harness {
     return to_matrix(camera::reprojection_residual(
         points_from(inputs, "points_world"), pixels_from(inputs, "pixels_observed"),
         matrix3_from(inputs, "K"), matrix4_from(inputs, "T_cam_from_world")));
+  }
+
+  // estimation
+  if (function == "estimate_rigid_transform") {
+    // The reference default atol, exactly as the Python dispatch calls it: the
+    // fixture's own `atol` is a COMPARISON tolerance and is never forwarded.
+    return to_matrix(estimation::estimate_rigid_transform(points_from(inputs, "source"),
+                                                          points_from(inputs, "target")));
   }
 
   throw fixture_error("function '" + function + "' is not dispatched by this spike");

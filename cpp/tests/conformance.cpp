@@ -187,9 +187,44 @@ void add_predicate_margins(const std::string& function, const json& inputs, Repo
       continue;
     }
     if (vector.contains("expected_error")) {
-      outcome.status = "not_covered";
-      outcome.reason = "error contract: this spike covers value contracts only";
-      ++report.not_covered;
+      // The branch the spike only PARSED is now dispatched. Every pending error
+      // contract is a ValueError, so the mapping is uniform: ValueError ->
+      // std::invalid_argument, matched by CLASS and never by message, because a
+      // message is wording and the class is the contract.
+      ++report.covered;
+      outcome.comparison.mode = "expected_error";
+
+      const std::string expected_type = vector.at("expected_error").at("type").get<std::string>();
+      const json& inputs = vector.at("inputs");
+
+      if (expected_type != "ValueError") {
+        outcome.status = "fail";
+        outcome.comparison.detail = "unsupported expected_error type '" + expected_type + "'";
+      } else {
+        try {
+          const astra::harness::Value produced = astra::harness::dispatch(function, inputs);
+          (void)produced;
+          outcome.status = "fail";
+          outcome.comparison.detail =
+              "the operation returned a value; the fixture expects ValueError";
+        } catch (const std::invalid_argument& error) {
+          outcome.status = "pass";
+          outcome.comparison.detail = std::string("ok, raised: ") + error.what();
+        } catch (const std::exception& error) {
+          // A different exception class is NOT the expected error. A crash or an
+          // assert abort is not catchable here and fails the whole run, which is
+          // also the required outcome.
+          outcome.status = "fail";
+          outcome.comparison.detail =
+              std::string("unexpected exception class: ") + error.what();
+        }
+      }
+
+      if (outcome.status == "pass") {
+        ++report.passed;
+      } else {
+        ++report.failed;
+      }
       report.outcomes.push_back(outcome);
       continue;
     }
