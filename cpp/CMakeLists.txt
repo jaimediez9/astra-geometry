@@ -97,7 +97,8 @@ add_executable(unit_tests
   tests/test_quaternion.cpp
   tests/test_se3.cpp
   tests/test_camera.cpp
-  tests/test_estimation.cpp)
+  tests/test_estimation.cpp
+  tests/test_triangulation.cpp)
 target_link_libraries(unit_tests PRIVATE astra_harness Catch2::Catch2WithMain)
 
 # The allocation guards. Compiled WITHOUT NDEBUG on purpose, even in Release:

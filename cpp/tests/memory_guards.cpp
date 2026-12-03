@@ -20,6 +20,7 @@
 #include "astra/quaternion.hpp"
 #include "astra/se3.hpp"
 #include "astra/so3.hpp"
+#include "astra/triangulation.hpp"
 #include "test_helpers.hpp"
 
 // --- layer 1: the C++ allocator ---------------------------------------------
@@ -661,4 +662,44 @@ TEST_CASE("estimate_rigid_transform allocates a constant number of times", "[gua
   if (astra::guard::malloc_layer_available()) {
     REQUIRE(small.malloc_layer == large.malloc_layer);
   }
+}
+
+TEST_CASE("the triangulation batch operations allocate a constant number of times",
+          "[guard][memory]") {
+  constexpr Eigen::Index kN = 2000;
+
+  const astra::ProjectionMatrix P1 =
+      astra::triangulation::projection_matrix(kIntrinsic, Matrix4::Identity());
+  const astra::ProjectionMatrix P2 =
+      astra::triangulation::projection_matrix(kIntrinsic, kTransform);
+
+  // Real correspondences, generated through the camera chapter, so the measured
+  // path cannot die on a degeneracy instead of on an allocation. The scene is
+  // bounded and repeated: make_cloud grows without limit and, at N = 2000, walks
+  // behind the camera once kTransform is applied.
+  Points scene(kN, 3);
+  for (Eigen::Index i = 0; i < kN; ++i) {
+    const double a = static_cast<double>(i % 50);
+    scene.row(i) << 0.3 * a - 7.5, std::sin(0.7 * a), 4.0 + 0.2 * a;
+  }
+  const Pixels pixels1 = astra::camera::project(scene, kIntrinsic, Matrix4::Identity());
+  const Pixels pixels2 = astra::camera::project(scene, kIntrinsic, kTransform);
+  Points out(kN, 3);
+
+  const Measurement buffer = measure([&] {
+    astra::triangulation::triangulate_points(pixels1, pixels2, P1, P2, astra::kReferenceAtol, out);
+    g_result_sink = out(0, 2);
+  });
+  const Measurement mirror = measure([&] {
+    const Points produced = astra::triangulation::triangulate_points(pixels1, pixels2, P1, P2);
+    g_result_sink = consume(produced);
+  });
+
+  report("triangulate_points (buffer)", kN, buffer);
+  report("triangulate_points", kN, mirror);
+
+  // The caller-buffer path is the strong claim; the mirror form returns one array.
+  REQUIRE(no_allocation_anywhere(buffer));
+  REQUIRE(mirror.eigen <= 1);
+  REQUIRE(mirror.cxx_new == 0);
 }

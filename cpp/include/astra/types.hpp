@@ -13,6 +13,7 @@ using Matrix2 = Eigen::Matrix2d;
 using Matrix3 = Eigen::Matrix3d;
 using Matrix4 = Eigen::Matrix4d;
 
+using Vector2 = Eigen::Vector2d;
 using Vector3 = Eigen::Vector3d;
 /// Quaternions are (w, x, y, z), scalar first. Eigen::Quaterniond is NOT used
 /// as the public type: it stores its coefficients in a different internal order
@@ -35,5 +36,10 @@ using Pixels = Eigen::Matrix<double, Eigen::Dynamic, 2, Eigen::RowMajor>;
 /// shape an Eigen vector has; the fixture comparison is shape-strict, so that
 /// mapping is stated here rather than applied silently somewhere else.
 using Depths = Eigen::VectorXd;
+
+/// A 3x4 projection matrix P = K [R | t] (docs/conventions.md §6.3). Fixed-size:
+/// the shape is part of the type, so a (4, 4) or (3, 3) fixture cannot be
+/// silently accepted.
+using ProjectionMatrix = Eigen::Matrix<double, 3, 4>;
 
 }  // namespace astra

@@ -18,6 +18,7 @@
 #include "astra/quaternion.hpp"
 #include "astra/se3.hpp"
 #include "astra/so3.hpp"
+#include "astra/triangulation.hpp"
 #include "fixture_io.hpp"
 
 namespace astra::harness {
@@ -26,7 +27,7 @@ namespace astra::harness {
 /// reported, never silently skipped.
 [[nodiscard]] inline bool is_module_in_scope(const std::string& module) {
   return module == "rotation" || module == "transforms" || module == "quaternions" ||
-         module == "camera" || module == "estimation";
+         module == "camera" || module == "estimation" || module == "triangulation";
 }
 
 // Every value crosses into the comparison as an Eigen::MatrixXd: a vector keeps
@@ -44,6 +45,11 @@ namespace astra::harness {
 /// (N,) quantities cross as a column, which is the shape a flat fixture array
 /// has when read by as_matrix. Documented in types.hpp and pinned by a test.
 [[nodiscard]] inline Eigen::MatrixXd to_matrix(const Depths& d) { return d; }
+/// 3x4 projection matrices keep their shape, so a (4, 4) or (3, 3) mismatch is a
+/// failure instead of a silent pass.
+[[nodiscard]] inline Eigen::MatrixXd to_matrix(const triangulation::ProjectionMatrix& p) {
+  return p;
+}
 
 /// Call the operation named by the fixture. Throws fixture_error for an unknown
 /// name -- a silent skip would be exactly the kind of gap this harness exists to
@@ -161,6 +167,23 @@ namespace astra::harness {
     // fixture's own `atol` is a COMPARISON tolerance and is never forwarded.
     return to_matrix(estimation::estimate_rigid_transform(points_from(inputs, "source"),
                                                           points_from(inputs, "target")));
+  }
+
+  // triangulation
+  if (function == "projection_matrix") {
+    return to_matrix(triangulation::projection_matrix(matrix3_from(inputs, "K"),
+                                                      matrix4_from(inputs, "T_cam_from_world")));
+  }
+  if (function == "triangulate") {
+    return to_matrix(triangulation::triangulate(
+        pixels_from(inputs, "pixels1"), pixels_from(inputs, "pixels2"),
+        matrix3_from(inputs, "K1"), matrix3_from(inputs, "K2"),
+        matrix4_from(inputs, "T_2_from_1")));
+  }
+  if (function == "triangulate_points") {
+    return to_matrix(triangulation::triangulate_points(
+        pixels_from(inputs, "pixels1"), pixels_from(inputs, "pixels2"),
+        projection_from(inputs, "P1"), projection_from(inputs, "P2")));
   }
 
   throw fixture_error("function '" + function + "' is not dispatched by this spike");

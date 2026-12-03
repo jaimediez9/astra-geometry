@@ -168,6 +168,13 @@ using Value = std::variant<bool, Eigen::MatrixXd>;
   return out;
 }
 
+/// A 3x4 projection matrix. The shape is part of the TYPE in the core, so this
+/// reader enforces it here: a (4, 4) fixture cannot become a projection matrix by
+/// being reshaped.
+[[nodiscard]] inline astra::ProjectionMatrix projection_from(const json& inputs, const char* key) {
+  return as_input(inputs, key, 3, 4);
+}
+
 /// The verdict of comparing a produced value against a fixture vector.
 struct Comparison {
   bool passed{false};
