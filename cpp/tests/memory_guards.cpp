@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "astra/camera.hpp"
+#include "astra/essential.hpp"
 #include "astra/estimation.hpp"
 #include "astra/quaternion.hpp"
 #include "astra/se3.hpp"
@@ -217,6 +218,7 @@ using astra::Pixels;
 using astra::Points;
 using astra::Vector3;
 using astra::Vector4;
+using astra::essential::Candidate;
 
 const Vector3 kAxis(0.3, -0.5, 0.81);
 const double kTheta = 0.7;
@@ -260,6 +262,20 @@ const Matrix3 kIntrinsic = astra::camera::intrinsic_matrix(800.0, 780.0, 640.0, 
   for (Eigen::Index i = 0; i < count; ++i) {
     const double a = static_cast<double>(i);
     points.row(i) << 0.31 * a - 0.0007 * a * a, std::sin(0.7 * a), 0.5 + 0.11 * a;
+  }
+  return points;
+}
+
+/// A bounded, genuinely 3-D scene: x, y and z all vary, nothing walks behind the
+/// camera, and the points stay distinct at any N. The repeated pattern of
+/// make_bounded_scene is not enough for the essential chapter -- repeating eight
+/// distinct points leaves a degenerate configuration where the quiralidad ties.
+[[nodiscard]] Points make_volumetric_scene(Eigen::Index count) {
+  Points points(count, 3);
+  for (Eigen::Index i = 0; i < count; ++i) {
+    const double a = static_cast<double>(i);
+    points.row(i) << 0.4 * std::sin(0.13 * a), 0.35 * std::cos(0.09 * a),
+        5.0 + 1.5 * std::sin(0.02 * a) + 0.5 * std::cos(0.05 * a);
   }
   return points;
 }
@@ -702,4 +718,62 @@ TEST_CASE("the triangulation batch operations allocate a constant number of time
   REQUIRE(no_allocation_anywhere(buffer));
   REQUIRE(mirror.eigen <= 1);
   REQUIRE(mirror.cxx_new == 0);
+}
+
+TEST_CASE("the essential operations allocate a bounded number of times", "[guard][memory]") {
+  // estimate_essential_matrix is the only operation in the library that forces a
+  // DYNAMIC-size SVD (the (N, 9) design matrix); estimate_relative_pose composes it
+  // with decompose and select.
+  //
+  // Measured, and NOT a constant: Eigen's JacobiSVD allocates in blocks whose
+  // number depends on the size it is handed, so the count FLUCTUATES with N (17 at
+  // N = 8, 15 at N = 2000, same code). Pinning equality across sizes would be a
+  // false assertion that passes today and fails on a different Eigen build. What is
+  // true and load-bearing is that the count is BOUNDED -- it does not scale with N
+  // -- so three sizes are measured and each is held under the same ceiling.
+  //
+  // select_candidate itself makes exactly two C++ allocations, constant in N: the
+  // vector of validated candidates and the vector of per-candidate counts. That is
+  // why estimate_relative_pose reports cxx_new = 2 rather than 0.
+  const Matrix3 K = kIntrinsic;
+  const Matrix4 T = kTransform;
+
+  struct Size {
+    Eigen::Index n;
+    Measurement estimate;
+    Measurement pose;
+  };
+  std::vector<Size> sizes;
+
+  for (const Eigen::Index n : {Eigen::Index{8}, Eigen::Index{100}, Eigen::Index{2000}}) {
+    const Points scene = make_volumetric_scene(n);
+    const Pixels x1 = astra::camera::project(scene, K, Matrix4::Identity());
+    const Pixels x2 = astra::camera::project(scene, K, T);
+
+    Measurement estimate = measure([&] {
+      const Matrix3 E = astra::essential::estimate_essential_matrix(x1, x2);
+      g_result_sink = consume(E);
+    });
+    Measurement pose = measure([&] {
+      const Candidate candidate =
+          astra::essential::estimate_relative_pose(x1, x2, K, K);
+      g_result_sink = consume(candidate.first) + consume(candidate.second);
+    });
+
+    report("estimate_essential_matrix", n, estimate);
+    report("estimate_relative_pose", n, pose);
+    sizes.push_back({n, estimate, pose});
+  }
+
+  for (const Size& entry : sizes) {
+    // Bounded, not constant: the ceiling is the measured worst case with headroom.
+    REQUIRE(entry.estimate.eigen <= 24);
+    REQUIRE(entry.pose.eigen <= 28);
+    REQUIRE(entry.estimate.cxx_new == 0);
+    REQUIRE(entry.pose.cxx_new == 2);
+    if (astra::guard::malloc_layer_available()) {
+      REQUIRE(entry.estimate.malloc_layer >= 0);
+      REQUIRE(entry.pose.malloc_layer >= 0);
+    }
+  }
 }

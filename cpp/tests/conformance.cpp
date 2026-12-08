@@ -146,6 +146,17 @@ void add_predicate_margins(const std::string& function, const json& inputs, Repo
   } else if (function == "is_unit_quaternion") {
     const astra::Vector4 q = astra::harness::vector4_from(inputs, "q");
     push("||q| - 1|", std::abs(q.norm() - 1.0), default_atol);
+  } else if (function == "is_essential_matrix") {
+    // The spectrum is normalised by its largest value, because E is defined up to
+    // scale (§6.2): the two quantities that decide the predicate are the equality
+    // of the first two and the vanishing of the third, both on that spectrum.
+    const astra::Matrix3 E = astra::harness::matrix3_from(inputs, "E");
+    const Eigen::JacobiSVD<astra::Matrix3> svd(E);
+    const astra::Vector3 s = svd.singularValues();
+    if (s[0] > 0.0) {
+      push("|s1/s0 - 1|", std::abs(s[1] / s[0] - 1.0), default_atol);
+      push("s2/s0", s[2] / s[0], default_atol);
+    }
   } else if (function == "is_intrinsic_matrix") {
     // Every threshold here is EXACT structure (§6.1): the last row, the element
     // below the diagonal, and two signs. No tolerance is involved, which is why
@@ -233,7 +244,8 @@ void add_predicate_margins(const std::string& function, const json& inputs, Repo
     const json& inputs = vector.at("inputs");
 
     if (function == "is_rotation_matrix" || function == "is_unit_quaternion" ||
-        function == "is_transformation_matrix" || function == "is_intrinsic_matrix") {
+        function == "is_transformation_matrix" || function == "is_intrinsic_matrix" ||
+        function == "is_essential_matrix") {
       add_predicate_margins(function, inputs, report);
     }
 
@@ -252,14 +264,37 @@ void add_predicate_margins(const std::string& function, const json& inputs, Repo
         }
       } else if (compare == "close") {
         const double atol = vector.value("atol", 1e-12);
-        const Eigen::MatrixXd reference = astra::harness::as_matrix(expected, name);
-        if (std::holds_alternative<bool>(produced)) {
+
+        if (std::holds_alternative<astra::harness::Compound>(produced)) {
+          // A compound result is compared PART BY PART: the parts have different
+          // shapes and meanings, so concatenating them would hide a transposition.
+          if (!astra::harness::is_compound_expected(expected)) {
+            outcome.status = "fail";
+            outcome.comparison.detail =
+                "operation produced a compound where the fixture has a single value";
+          } else {
+            outcome.comparison = astra::harness::compare_compound(
+                std::get<astra::harness::Compound>(produced),
+                astra::harness::compound_from(expected, name), atol, name);
+            outcome.status = outcome.comparison.passed ? "pass" : "fail";
+          }
+        } else if (std::holds_alternative<Eigen::MatrixXd>(produced)) {
+          if (astra::harness::is_compound_expected(expected)) {
+            outcome.status = "fail";
+            outcome.comparison.detail =
+                "operation produced a single value where the fixture has a compound";
+          } else {
+            const Eigen::MatrixXd reference = astra::harness::as_matrix(expected, name);
+            outcome.comparison = astra::harness::compare_close(
+                std::get<Eigen::MatrixXd>(produced), reference, atol, name);
+            outcome.status = outcome.comparison.passed ? "pass" : "fail";
+          }
+        } else {
           outcome.status = "fail";
           outcome.comparison.detail = "operation produced a boolean where the contract is numeric";
-        } else {
-          outcome.comparison =
-              astra::harness::compare_close(std::get<Eigen::MatrixXd>(produced), reference, atol, name);
-          outcome.status = outcome.comparison.passed ? "pass" : "fail";
+        }
+
+        if (outcome.status == "pass" || outcome.comparison.mode == "close") {
           report.worst_delta_by_function[function] =
               std::max(report.worst_delta_by_function.count(function)
                            ? report.worst_delta_by_function[function]

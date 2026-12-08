@@ -9,11 +9,14 @@
 
 #include <Eigen/Core>
 
+#include <span>
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include "astra/camera.hpp"
+#include "astra/essential.hpp"
 #include "astra/estimation.hpp"
 #include "astra/quaternion.hpp"
 #include "astra/se3.hpp"
@@ -27,7 +30,8 @@ namespace astra::harness {
 /// reported, never silently skipped.
 [[nodiscard]] inline bool is_module_in_scope(const std::string& module) {
   return module == "rotation" || module == "transforms" || module == "quaternions" ||
-         module == "camera" || module == "estimation" || module == "triangulation";
+         module == "camera" || module == "estimation" || module == "triangulation" ||
+         module == "essential";
 }
 
 // Every value crosses into the comparison as an Eigen::MatrixXd: a vector keeps
@@ -184,6 +188,40 @@ namespace astra::harness {
     return to_matrix(triangulation::triangulate_points(
         pixels_from(inputs, "pixels1"), pixels_from(inputs, "pixels2"),
         projection_from(inputs, "P1"), projection_from(inputs, "P2")));
+  }
+
+  // essential
+  if (function == "is_essential_matrix") {
+    return essential::is_essential_matrix(matrix3_from(inputs, "E"));
+  }
+  if (function == "essential_matrix") {
+    return to_matrix(essential::essential_matrix(matrix3_from(inputs, "R"),
+                                                 vector3_from(inputs, "t")));
+  }
+  if (function == "estimate_essential_matrix") {
+    return to_matrix(essential::estimate_essential_matrix(pixels_from(inputs, "x1"),
+                                                          pixels_from(inputs, "x2")));
+  }
+  if (function == "select_candidate") {
+    const std::vector<CandidateInput> raw = candidates_from(inputs, "candidates");
+    std::vector<essential::Candidate> candidates;
+    candidates.reserve(raw.size());
+    for (const CandidateInput& entry : raw) {
+      candidates.push_back(essential::Candidate{entry.rotation, entry.translation});
+    }
+
+    const essential::Candidate pose = essential::select_candidate(
+        std::span<const essential::Candidate>(candidates), pixels_from(inputs, "pixels1"),
+        pixels_from(inputs, "pixels2"), matrix3_from(inputs, "K1"), matrix3_from(inputs, "K2"));
+    return Compound{pose.first, pose.second};
+  }
+  if (function == "estimate_relative_pose") {
+    const essential::Candidate pose = essential::estimate_relative_pose(
+        pixels_from(inputs, "pixels1"), pixels_from(inputs, "pixels2"),
+        matrix3_from(inputs, "K1"), matrix3_from(inputs, "K2"));
+    // A COMPOUND result, compared part by part: R and t. Handing back a
+    // concatenated matrix would let a transposition pass.
+    return Compound{pose.first, pose.second};
   }
 
   throw fixture_error("function '" + function + "' is not dispatched by this spike");

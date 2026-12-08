@@ -18,10 +18,13 @@
 #include <Eigen/Core>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <variant>
+#include <vector>
 
 #include "astra/types.hpp"
 
@@ -36,10 +39,17 @@ class fixture_error : public std::runtime_error {
   explicit fixture_error(const std::string& what) : std::runtime_error(what) {}
 };
 
-/// A produced value: either a boolean predicate result or a matrix (a matrix is
-/// also how vectors and point batches are carried, since every comparison here
-/// is element-wise).
-using Value = std::variant<bool, Eigen::MatrixXd>;
+/// A two-part result: (R, t) for a pose, or any other compound the API returns.
+/// Compared PART BY PART, never concatenated -- the two parts have different
+/// shapes and meanings, and flattening them would hide a transposition.
+struct Compound {
+  Eigen::MatrixXd first;
+  Eigen::MatrixXd second;
+};
+
+/// A produced value: a boolean predicate result, a matrix (vectors and point
+/// batches ride in one, since every comparison is element-wise), or a compound.
+using Value = std::variant<bool, Eigen::MatrixXd, Compound>;
 
 [[nodiscard]] inline double as_scalar(const json& inputs, const char* key) {
   const auto& node = inputs.at(key);
@@ -175,6 +185,59 @@ using Value = std::variant<bool, Eigen::MatrixXd>;
   return as_input(inputs, key, 3, 4);
 }
 
+/// One pose hypothesis as the fixture stores it: [R, t], a 3x3 nested array and a
+/// FLAT 3-array. Kept as raw matrices here so this header does not have to know
+/// about the essential chapter; the dispatch converts them.
+struct CandidateInput {
+  Eigen::MatrixXd rotation;
+  Eigen::MatrixXd translation;
+};
+
+/// The `candidates` input is RAGGED -- a list of [R, t] pairs, not a numeric
+/// array -- so np.asarray on it would raise. This reader states the shape
+/// explicitly and fails loudly on anything else.
+[[nodiscard]] inline std::vector<CandidateInput> candidates_from(const json& inputs,
+                                                                const char* key) {
+  const json& node = inputs.at(key);
+  const std::string what = std::string("input '") + key + "'";
+  if (!node.is_array() || node.empty()) {
+    throw fixture_error(what + ": expected a non-empty array of [R, t] pairs");
+  }
+
+  std::vector<CandidateInput> out;
+  out.reserve(node.size());
+  for (const auto& entry : node) {
+    if (!entry.is_array() || entry.size() != 2) {
+      throw fixture_error(what + ": each candidate must be a two-element [R, t] array");
+    }
+    out.push_back({as_matrix(entry[0], what + " rotation"),
+                   as_matrix(entry[1], what + " translation")});
+  }
+  return out;
+}
+
+/// True when a fixture `expected` value is a compound (a matrix and a vector, or
+/// two matrices of different shapes). A plain nested array of numbers is NOT one.
+[[nodiscard]] inline bool is_compound_expected(const json& expected) {
+  if (!expected.is_array() || expected.size() != 2) {
+    return false;
+  }
+  if (!expected[0].is_array() || expected[0].empty() || !expected[0][0].is_array()) {
+    return false;  // the first part is not a matrix
+  }
+  return expected[1].is_array() && !expected[1].empty() && expected[1][0].is_number();
+}
+
+[[nodiscard]] inline Compound compound_from(const json& node, const std::string& what) {
+  if (!is_compound_expected(node)) {
+    throw fixture_error(what + ": expected a (matrix, vector) pair");
+  }
+  Compound out;
+  out.first = as_matrix(node[0], what + " (first part)");
+  out.second = as_matrix(node[1], what + " (second part)");
+  return out;
+}
+
 /// The verdict of comparing a produced value against a fixture vector.
 struct Comparison {
   bool passed{false};
@@ -218,6 +281,24 @@ struct Comparison {
   out.detail = out.passed ? "ok"
                           : name + ": max|delta| = " + std::to_string(delta) + " exceeds atol " +
                                 std::to_string(atol);
+  return out;
+}
+
+/// Compare a two-part result PART BY PART with the same comparison tolerance.
+/// The reported delta is the worst of the two, so a regression in either part is
+/// visible, and the detail names which part failed.
+[[nodiscard]] inline Comparison compare_compound(const Compound& produced, const Compound& expected,
+                                                double atol, const std::string& name) {
+  Comparison out;
+  out.mode = "close";
+  out.atol = atol;
+
+  const Comparison first = compare_close(produced.first, expected.first, atol, name + " [0]");
+  const Comparison second = compare_close(produced.second, expected.second, atol, name + " [1]");
+
+  out.passed = first.passed && second.passed;
+  out.max_abs_delta = std::max(first.max_abs_delta, second.max_abs_delta);
+  out.detail = out.passed ? "ok (both parts)" : first.detail + " | " + second.detail;
   return out;
 }
 
