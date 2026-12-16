@@ -192,7 +192,7 @@ void add_predicate_margins(const std::string& function, const json& inputs, Repo
 
     if (!astra::harness::is_module_in_scope(module)) {
       outcome.status = "not_covered";
-      outcome.reason = "module '" + module + "' is outside this spike (SO(3)/SE(3)/quaternions/camera)";
+      outcome.reason = "module '" + module + "' is not covered by this spike";
       ++report.not_covered;
       report.outcomes.push_back(outcome);
       continue;

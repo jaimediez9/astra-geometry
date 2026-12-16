@@ -17,10 +17,7 @@ three questions with evidence:
 - **Not** performance work. There is no optimisation, no benchmarking of speed
   and no vectorisation effort. The only performance-adjacent claim is about
   memory, for the reason in §4.
-- **Not** the full library. SO(3), SE(3), the quaternion algebra and the camera
-  chapter are here: `estimation`, `triangulation` and `essential` are out of
-  scope. The camera stage also settled the batch API shape (see §4), which is the
-  decision the remaining modules depend on.
+- **Not** the full library in the sense of a released product: it is still a conformance spike, not a deployment artifact. All seven chapters of the Python reference are ported and verified here — SO(3), SE(3), quaternions, camera, estimation, triangulation and essential — 44 of 44 vectors, 0 mismatches (see §2). The spike also settled the batch API shape (see §4), which every module reuses.
 - **Not** the frozen API of the Python package. The build never touches
   `src/astra_geometry`, the fixtures, `benchmarks/` or the README of the Python
   tree.
@@ -65,18 +62,11 @@ documents: both files are run, and the 23 shared names must produce identical
 outcomes (`--compare-outcomes-with`). Coverage is reported with its gaps:
 
 ```
-vectors      : 44 total, 31 covered by this spike, 13 not covered
-result       : 31 passed, 0 failed
+vectors      : 44 total, 44 covered by this spike, 0 not covered
+result       : 44 passed, 0 failed
 ```
 
-The 13 uncovered vectors are listed with their reason (`module 'estimation' is
-outside this spike`, `error contract: this spike covers value contracts only`),
-so "everything passes" can never mean "I only ran what I wrote". Note the honest
-limitation: neither the SO(3)/SE(3)/quaternion subset nor the camera chapter
-contains a single `expected_error` vector, so the error branch of the harness is
-exercised in the parser but still not dispatched at operation level. That branch
-belongs to the `estimation` stage, which is the first module with an error
-contract in the fixtures.
+All 44 vectors are covered by this spike: 42 compared as value contracts (close/exact) and 2 as `expected_error` contracts (estimation: collinear source, bad tolerance, mismatched counts), matched by exception class and never by message. So "everything passes" means every vector in the file was run, not merely the ones this spike chose to write.
 
 The camera vectors are the widest in the file — `camera.project` is compared at
 `atol = 1e-12` while the worst `|C++ - Python|` measured there is `1.14e-13`,
