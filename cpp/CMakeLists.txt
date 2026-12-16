@@ -52,7 +52,9 @@ target_link_libraries(astra_core INTERFACE astra_eigen)
 # for core consumers only, and pinned to that single warning rather than by
 # dropping -Werror. Verified: building without the dynamic SVD (the spike) is
 # clean, so the warning is attributable to that instantiation.
-target_compile_options(astra_core INTERFACE -Wno-maybe-uninitialized)
+target_compile_options(astra_core INTERFACE
+  $<$<CXX_COMPILER_ID:GNU>:-Wno-maybe-uninitialized>
+)
 
 # --- build info, generated so a report can be fingerprinted ------------------
 file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/generated/astra_build_info.hpp" CONTENT
